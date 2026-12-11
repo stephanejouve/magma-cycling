@@ -99,6 +99,11 @@ Matériel validé par l'auteur — les données transitent correctement du capte
 
 Telecharge le `.exe` depuis [Releases](https://github.com/stephanejouve/magma-cycling/releases), double-clique, et suis le menu interactif. Aucune installation technique requise.
 
+### Fonctions optionnelles
+
+- **Meteo** (`get-rain-next-hour`, `get-vigilance`, `get-weather-for-session`, `get-weather-along-route`) : fournie par le pack optionnel `magma-cycling-tools`, inclus dans l'image Docker mais pas dans le `.exe` Windows ni dans l'installation Poetry de base. Sans le pack, ces outils ne sont pas proposes a l'assistant, et `system-info` indique `"weather": {"available": false}`.
+- **Sommeil et forme** : necessitent Withings, ou le sommeil synchronise dans Intervals.icu depuis la montre. Sans l'un des deux, les outils sante n'ont pas de donnees (pas d'erreur).
+
 ### Python + Poetry (Mac / Windows / Linux)
 
 **Requirements:** Python 3.11+, [Poetry](https://python-poetry.org/)

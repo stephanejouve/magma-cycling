@@ -20,6 +20,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from magma_cycling._mcp._optional import weather_unavailable_payload
 from magma_cycling._mcp._utils import mcp_response, suppress_stdout_stderr
 
 if TYPE_CHECKING:
@@ -136,7 +137,10 @@ async def handle_get_rain_next_hour(args: dict) -> list[TextContent]:
     lon = args["lon"]
 
     with suppress_stdout_stderr():
-        from magma_cycling_tools.weather import get_weather_provider
+        try:
+            from magma_cycling_tools.weather import get_weather_provider
+        except ImportError:
+            return mcp_response(weather_unavailable_payload("get-rain-next-hour"))
 
         try:
             provider = get_weather_provider()
@@ -173,7 +177,10 @@ async def handle_get_vigilance(args: dict) -> list[TextContent]:
     departement = args["departement"]
 
     with suppress_stdout_stderr():
-        from magma_cycling_tools.weather import get_weather_provider
+        try:
+            from magma_cycling_tools.weather import get_weather_provider
+        except ImportError:
+            return mcp_response(weather_unavailable_payload("get-vigilance"))
 
         try:
             provider = get_weather_provider()

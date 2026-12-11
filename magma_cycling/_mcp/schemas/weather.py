@@ -2,9 +2,13 @@
 
 from mcp.types import Tool
 
+from magma_cycling._mcp._optional import weather_available
+
 
 def get_tools() -> list[Tool]:
-    """Return weather tool schemas."""
+    """Return weather tool schemas ; none when the optional pack is missing (#513)."""
+    if not weather_available():
+        return []
     return [
         Tool(
             name="get-weather-for-session",
