@@ -243,11 +243,14 @@ async def handle_system_info(args: dict) -> list[TextContent]:
         except Exception as e:
             logger.warning("data_repo discovery failed: %s", e)
 
+        from magma_cycling._mcp._optional import weather_available
+
         result = {
             "version": version,
             "health": health_info,
             "calendar": calendar_info,
             "ai_providers": ai_info,
+            "weather": {"available": weather_available()},
             "tool_count": tool_count,
             "data_repo_path": data_repo_path,
             "data_repo_health_ok": data_repo_health_ok,
