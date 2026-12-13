@@ -56,13 +56,16 @@ RUN pip install --no-cache-dir -e .
 # KO depuis le commit 8e01f8d (extraction des tools vers outillages sans mise
 # à jour du Dockerfile).
 #
-# **Auth SSH outillages requise depuis magma-cycling-tools v0.2.0** :
-# magma-cycling-tools v0.2.0 déclare `outillages` (repo PRIVÉ) comme dep
-# transitive pour le safety net alerting Talk dans `data_repo_sync.py::_alert_talk()`.
-# Sans la clé SSH, pip échouait silencieusement à résoudre cette dep, et le
-# runtime container attrapait l'ImportError → bug 13 jours d'alertes infra-alerts
+# **Auth SSH outillages requise, et extra [infra] OBLIGATOIRE depuis
+# magma-cycling-tools v0.4.0** :
+# depuis v0.4.0 (magma-cycling-tools #9), `outillages` (repo PRIVÉ) est une dep
+# OPTIONNELLE, sous l'extra `[infra]`. Seule l'alerte Talk de data-repo-sync en a
+# besoin. Il faut donc installer `magma-cycling-tools[infra]` EXPLICITEMENT ici ;
+# sinon `outillages.nextcloud_talk` manque et l'alerte infra-alerts retombe
+# silencieusement en WARNING-only — exactement le bug des 13 jours d'alertes
 # muettes en prod. Cf. ADR v5 prérequis Étape 1 + msg admin id=2203 sur
-# 1:1 admin-leader + PR magma-cycling-tools #1.
+# 1:1 admin-leader + PR magma-cycling-tools #1 / #9.
+# La clé SSH reste nécessaire : l'extra [infra] résout `outillages` via git+ssh.
 #
 # Pattern Option 2 (validé Admin 2026-05-09) : BuildKit secret mount, key tmpfs
 # disponible uniquement pendant le RUN, jamais dans une layer image. Le secret
@@ -73,7 +76,14 @@ RUN --mount=type=secret,id=outillages_deploy_key,target=/run/secrets/key \
     ssh-keyscan -t ed25519 github.com >> /root/.ssh/known_hosts && \
     GIT_SSH_COMMAND="ssh -i /run/secrets/key -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" \
     pip install --no-cache-dir \
-        git+https://github.com/stephanejouve/magma-cycling-tools.git@main
+        "magma-cycling-tools[infra] @ git+https://github.com/stephanejouve/magma-cycling-tools.git@main"
+
+# Garde-fou anti-récidive (bug des 13 jours d'alertes muettes) : le build DOIT
+# échouer bruyamment si l'extra [infra] n'a pas amené `outillages.nextcloud_talk`
+# (ou si l'ops `data_repo_sync` n'est plus importable). Sans ce check, une install
+# sans [infra] passerait silencieusement, et l'alerte Talk de data-repo-sync
+# retomberait en WARNING-only sans que personne ne le voie au build.
+RUN python -c "import outillages.nextcloud_talk; import magma_cycling_tools.ops.data_repo_sync"
 
 # Crontab + entrypoint
 COPY docker/crontab /app/crontab
