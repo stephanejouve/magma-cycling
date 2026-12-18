@@ -864,6 +864,23 @@ async def handle_list_weeks(args: dict) -> list[TextContent]:
     return mcp_response(result)
 
 
+def _tsb(wellness: dict) -> float | None:
+    """TSB (forme) d'une journée de wellness Intervals (BT-062).
+
+    La wellness Intervals porte ``ctl`` et ``atl`` mais pas de ``tsb`` :
+    la lire seule donnait toujours ``null``. Valeur fournie si présente,
+    sinon ``ctl - atl`` ; ``None`` si l'une des deux manque (pas de 0
+    inventé).
+    """
+    tsb = wellness.get("tsb")
+    if tsb is not None:
+        return tsb
+    ctl, atl = wellness.get("ctl"), wellness.get("atl")
+    if ctl is None or atl is None:
+        return None
+    return round(ctl - atl, 1)
+
+
 async def handle_get_metrics(args: dict) -> list[TextContent]:
     """Get current training metrics."""
     from magma_cycling.api.intervals_client import IntervalsClient
@@ -885,7 +902,7 @@ async def handle_get_metrics(args: dict) -> list[TextContent]:
             "date": latest.get("id"),
             "ctl": latest.get("ctl"),
             "atl": latest.get("atl"),
-            "tsb": latest.get("tsb"),
+            "tsb": _tsb(latest),
             "rampRate": latest.get("rampRate"),
             "ctlLoad": latest.get("ctlLoad"),
             "atlLoad": latest.get("atlLoad"),

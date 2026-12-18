@@ -806,6 +806,7 @@ class TestHandleGetMetrics:
         data = json.loads(result[0].text)
         assert data["ctl"] == 65
         assert data["atl"] == 70
+        assert data["tsb"] == -5  # fourni : conservé
 
     @pytest.mark.asyncio
     async def test_no_wellness_data_returns_error(self):
@@ -825,6 +826,38 @@ class TestHandleGetMetrics:
                 result = await handle_get_metrics({})
         data = json.loads(result[0].text)
         assert "error" in data
+
+    @staticmethod
+    async def _metrics_for(wellness: dict) -> dict:
+        from magma_cycling.mcp_server import handle_get_metrics
+
+        mock_config = Mock()
+        mock_config.athlete_id = "iXXXXXX"
+        mock_config.api_key = "apikey123"
+        mock_client = _mock_intervals_client()
+        mock_client.get_wellness.return_value = [wellness]
+        with patch("magma_cycling.config.get_intervals_config", return_value=mock_config):
+            with patch(
+                "magma_cycling.api.intervals_client.IntervalsClient",
+                return_value=mock_client,
+            ):
+                result = await handle_get_metrics({})
+        return json.loads(result[0].text)
+
+    @pytest.mark.asyncio
+    async def test_tsb_computed_when_wellness_has_none(self):
+        """BT-062 : la wellness Intervals n'a pas de ``tsb`` → CTL - ATL."""
+        data = await self._metrics_for({"id": "2026-12-15", "ctl": 65.43, "atl": 70.1})
+        assert data["tsb"] == -4.7
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("missing", ["ctl", "atl"])
+    async def test_tsb_null_when_ctl_or_atl_missing(self, missing):
+        """BT-062 : sans CTL ou ATL, ``tsb`` reste ``null`` (pas de 0 inventé)."""
+        wellness = {"id": "2026-12-15", "ctl": 65.0, "atl": 70.0}
+        del wellness[missing]
+        data = await self._metrics_for(wellness)
+        assert data["tsb"] is None
 
 
 # =======================
