@@ -258,9 +258,10 @@ async def handle_get_training_statistics(args: dict) -> list[TextContent]:
             # streams `watts` (remplace le comptage précédent d'activités
             # par IF global — faux et trompeur, cf issue #490). Coût
             # réseau : 1 requête `get_activity_streams` par activité,
-            # amorti par le cache read-through local (BT-025). FTP
-            # résolue par date d'activité via table de paliers historique
-            # (interdit d'utiliser FTP courante sur data passée).
+            # amorti par le cache read-through local (BT-025). FTP de
+            # chaque activité lue dans son ``icu_ftp`` (BT-061 : propre à
+            # l'athlète et à la date, jamais la FTP courante ni une table
+            # codée en dur).
             from magma_cycling.analyzers.intensity_zones import (
                 intensity_distribution_from_activities,
             )

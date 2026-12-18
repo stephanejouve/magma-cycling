@@ -11,8 +11,10 @@ Le nouveau calcul :
 
 - Fetch les streams `watts` de chaque activité (endpoint Intervals.icu
   `/activity/{id}/streams`).
-- Résout la FTP en vigueur à la date de l'activité (paliers historiques —
-  interdit d'utiliser la FTP courante sur des activités passées, faussé).
+- Prend la FTP en vigueur à la date de l'activité, lue dans l'activité
+  Intervals elle-même (``icu_ftp``) : propre à chaque athlète et historique
+  par construction (BT-061 : une table de paliers codée en dur, celle d'un
+  seul athlète, faussait les zones de tous les autres).
 - Bucketise chaque seconde de puissance par zone Z1-Z5 selon les bornes
   Coggan 5-zone simplifié.
 - Somme sur toutes les activités de la fenêtre → temps par zone en
@@ -25,8 +27,7 @@ correctement plutôt que vite ».
 
 Précision Coach AI :
 - FTP historique par date d'activité (pas FTP courante) — piège partagé
-  avec DE-001 (filtre efficience). Cf memory
-  ``reference_ftp_paliers_historique.md``.
+  avec DE-001 (filtre efficience). ``icu_ftp`` est cette FTP-là.
 - Restituer minutes ET pourcentage (le pct seul masque le volume ; sur
   semaines de charge très différentes, 60 % Z2 ne veut pas dire la même
   chose).
@@ -35,25 +36,6 @@ Précision Coach AI :
 from __future__ import annotations
 
 from typing import Any
-
-#: BT-050 : paliers FTP historique — source de vérité versionnée pour
-#: toute agrégation par zones puissance rétrospective. Convention lookup :
-#: pour une activité du jour ``D``, la FTP en vigueur est la valeur du
-#: palier le plus récent avec date ≤ ``D``.
-#:
-#: Réserves qualité :
-#:
-#: - Palier initial 223W (2025-08-23) : établi en S080, antérieur inconnu.
-#:   Pour data pré-S080 (2025-08-23 → S080 courant novembre 2025), ce
-#:   palier est **supposé**, non confirmé. Rendu doit signaler la portion
-#:   comme « FTP palier initial supposé ».
-#: - Palier 226W (2026-03-28) : test S086-06b ``ZwiftFTPTestStandard``,
-#:   partiellement dégradé (trous de puissance ROAM/Zwift désync durant
-#:   le bloc test). Valeur à surveiller si écart apparaît à l'usage.
-FTP_PALIERS: list[tuple[str, int]] = [
-    ("2025-08-23", 223),
-    ("2026-03-28", 226),
-]
 
 #: Bornes zones puissance en fraction de FTP (Coggan 5-zone simplifié,
 #: aligné sur le comptage historique qui utilisait déjà ces bornes IF).
@@ -68,34 +50,21 @@ ZONE_BOUNDS: dict[str, tuple[float, float]] = {
 }
 
 
-def ftp_at(activity_date: str) -> int:
-    """Retourne la FTP en vigueur à ``activity_date`` (format ``YYYY-MM-DD``).
+def _activity_ftp(activity: dict[str, Any]) -> float | None:
+    """FTP en vigueur pour ``activity`` : son ``icu_ftp`` Intervals (BT-061).
 
-    Convention : palier le plus récent avec date ≤ ``activity_date``.
-    Si ``activity_date`` est antérieure au premier palier connu, retourne
-    le premier palier avec réserve documentée (rendu doit signaler).
-
-    Args:
-        activity_date: date de l'activité en ISO ``YYYY-MM-DD``.
-
-    Returns:
-        FTP entier en watts.
-
-    Example:
-        >>> ftp_at("2026-05-01")
-        226
-        >>> ftp_at("2025-11-15")
-        223
+    Intervals.icu enregistre sur chaque activité la FTP de l'athlète à sa
+    date : la seule source juste pour tous les athlètes, sur tout
+    l'historique. ``None`` si absente ou non exploitable (jamais une valeur
+    supposée : l'activité est alors écartée avec la raison ``no_ftp``).
     """
-    for palier_date, ftp in reversed(FTP_PALIERS):
-        if activity_date >= palier_date:
-            return ftp
-    # Antérieur au 1er palier connu — retour du 1er palier avec la
-    # réserve documentée en top-of-module.
-    return FTP_PALIERS[0][1]
+    ftp = activity.get("icu_ftp")
+    if isinstance(ftp, bool) or not isinstance(ftp, int | float) or ftp <= 0:
+        return None
+    return ftp
 
 
-def bucket_watts_by_zones(watts: list[int | float | None], ftp: int) -> dict[str, int]:
+def bucket_watts_by_zones(watts: list[int | float | None], ftp: float) -> dict[str, int]:
     """Bucketise chaque seconde de puissance par zone Z1-Z5.
 
     ``None`` traité comme 0 (pause, pas de pédalage, capteur perdu).
@@ -134,11 +103,11 @@ def intensity_distribution_from_activities(
     """Agrège la distribution d'intensité en temps par zone sur N activités.
 
     Fetch les streams ``watts`` de chaque activité, bucketise selon la
-    FTP historique à la date de l'activité, somme sur toutes les activités.
+    FTP de l'activité (``icu_ftp``, BT-061), somme sur toutes les activités.
 
     Args:
-        activities: liste des activités Intervals (dicts avec ``id`` et
-            ``start_date_local`` au minimum).
+        activities: liste des activités Intervals (dicts avec ``id``,
+            ``start_date_local`` et ``icu_ftp`` au minimum).
         client: instance de ``IntervalsClient`` (a la méthode
             ``get_activity_streams``).
 
@@ -152,8 +121,8 @@ def intensity_distribution_from_activities(
           exposées pour permettre la **vérification indépendante** du calcul.
         - ``ftp_by_activity`` (dict, BT-050 v2) : ``{activity_id: ftp_watts}``
           par activité **utilisée** (activités skippées absentes). Permet à
-          l'IA/opérateur de vérifier que la FTP historique a bien été
-          appliquée par date, pas la FTP courante.
+          l'IA/opérateur de vérifier la FTP appliquée : celle de l'activité
+          (``icu_ftp``), pas la FTP courante ni une valeur supposée.
         - ``activities_considered`` (int, BT-059) : nombre d'activités reçues
           en input (== ``len(activities)``). Sert de dénominateur pour
           interpréter ``skipped_activities`` sans consulter l'input du caller.
@@ -161,6 +130,8 @@ def intensity_distribution_from_activities(
           raison, chaque entrée ``{id, date, reason, error?}``. Raisons :
 
           * ``invalid_metadata`` : id ou date manquante côté activité
+          * ``no_ftp`` : pas de ``icu_ftp`` exploitable (BT-061), écartée
+            avant tout fetch
           * ``fetch_failed`` : exception au fetch (avec ``error`` tronqué à 200 chars)
           * ``no_watts_stream`` : streams récupérés mais aucun type ``watts``
           * ``empty_watts_data`` : stream watts présent mais ``data`` vide
@@ -173,7 +144,7 @@ def intensity_distribution_from_activities(
     """
     aggregated: dict[str, int] = {z: 0 for z in ZONE_BOUNDS}
     # BT-050 v2 : trace la FTP appliquée par activité pour audit indépendant.
-    ftp_by_activity: dict[str, int] = {}
+    ftp_by_activity: dict[str, float] = {}
     # BT-059 : trace les activités skippées avec raison pour distinguer
     # « aucun temps réel » de « fetch failed silencieux ».
     skipped_activities: list[dict[str, Any]] = []
@@ -189,6 +160,13 @@ def intensity_distribution_from_activities(
                     "date": activity_date or None,
                     "reason": "invalid_metadata",
                 }
+            )
+            continue
+
+        ftp = _activity_ftp(act)
+        if ftp is None:
+            skipped_activities.append(
+                {"id": str(activity_id), "date": activity_date, "reason": "no_ftp"}
             )
             continue
 
@@ -235,7 +213,6 @@ def intensity_distribution_from_activities(
             )
             continue
 
-        ftp = ftp_at(activity_date)
         ftp_by_activity[str(activity_id)] = ftp
         counts = bucket_watts_by_zones(watts_stream["data"], ftp)
         for z, sec in counts.items():

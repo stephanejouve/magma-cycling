@@ -7,43 +7,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from magma_cycling.analyzers.intensity_zones import (
-    FTP_PALIERS,
     ZONE_BOUNDS,
     bucket_watts_by_zones,
-    ftp_at,
     intensity_distribution_from_activities,
 )
-
-
-class TestFtpAt:
-    """``ftp_at`` retourne la FTP en vigueur à une date d'activité."""
-
-    def test_after_second_palier_returns_226(self):
-        """Date post-2026-03-28 → 226W (dernier palier)."""
-        assert ftp_at("2026-05-01") == 226
-        assert ftp_at("2026-06-29") == 226
-        assert ftp_at("2026-08-18") == 226
-
-    def test_between_paliers_returns_first(self):
-        """Date entre 2025-08-23 et 2026-03-28 → 223W (1er palier)."""
-        assert ftp_at("2025-11-15") == 223
-        assert ftp_at("2026-01-01") == 223
-        assert ftp_at("2026-03-27") == 223
-
-    def test_exact_palier_date_returns_that_palier(self):
-        """Date exacte du palier → cette valeur (borne inclusive)."""
-        assert ftp_at("2025-08-23") == 223
-        assert ftp_at("2026-03-28") == 226
-
-    def test_before_first_palier_returns_first_with_reservation(self):
-        """Date pré-2025-08-23 → 1er palier par défaut (réserve documentée)."""
-        assert ftp_at("2025-08-22") == 223
-        assert ftp_at("2025-01-01") == 223
-
-    def test_paliers_constant_shape(self):
-        """Sanity check : FTP_PALIERS est bien ordonné chronologiquement."""
-        dates = [p[0] for p in FTP_PALIERS]
-        assert dates == sorted(dates), "FTP_PALIERS must be chronologically sorted"
 
 
 class TestBucketWattsByZones:
@@ -146,7 +113,7 @@ class TestIntensityDistributionFromActivities:
             }
         )
         activities = [
-            {"id": "i111", "start_date_local": "2025-11-15T10:00:00"},
+            {"id": "i111", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert result["total_seconds"] == 3600
@@ -171,8 +138,8 @@ class TestIntensityDistributionFromActivities:
             }
         )
         activities = [
-            {"id": "i222", "start_date_local": "2025-11-15T10:00:00"},
-            {"id": "i333", "start_date_local": "2025-11-16T10:00:00"},
+            {"id": "i222", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
+            {"id": "i333", "start_date_local": "2025-11-16T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         # 3600 Z2 + 900 Z1 + 900 Z5 = 5400 s
@@ -186,31 +153,50 @@ class TestIntensityDistributionFromActivities:
         assert result["z2_pct"] == 66.7
 
     def test_ftp_historique_applied_per_activity(self):
-        """FTP différente selon date d'activité (223 pré-2026-03-28, 226 après)."""
+        """FTP propre à chaque activité (``icu_ftp``) : le même effort bascule
+        de zone selon la FTP en vigueur à sa date (BT-061)."""
         client = self._mock_client(
             {
-                "i_old": [
-                    # 150W à FTP 223 → pct 0.673 → Z2
-                    {"type": "watts", "data": [150] * 100},
-                ],
-                "i_new": [
-                    # 150W à FTP 226 → pct 0.664 → Z2 aussi
-                    # Choisir un W qui bascule : 170W à FTP 223 = 0.762 (Z3),
-                    # 170W à FTP 226 = 0.752 (Z3 aussi, borne 0.75)
-                    # 168W : 223 → 0.753 Z3, 226 → 0.743 Z2 — bascule !
-                    {"type": "watts", "data": [168] * 100},
-                ],
+                # 168W : 223 → 0.753 Z3, 226 → 0.743 Z2 — bascule !
+                "i_old": [{"type": "watts", "data": [168] * 100}],
+                "i_new": [{"type": "watts", "data": [168] * 100}],
             }
         )
         activities = [
-            {"id": "i_old", "start_date_local": "2026-01-15T10:00:00"},
-            {"id": "i_new", "start_date_local": "2026-06-15T10:00:00"},
+            {"id": "i_old", "start_date_local": "2026-01-15T10:00:00", "icu_ftp": 223},
+            {"id": "i_new", "start_date_local": "2026-06-15T10:00:00", "icu_ftp": 226},
         ]
         result = intensity_distribution_from_activities(activities, client)
-        # i_old: 150W/223 = 0.673 → Z2 (100s)
-        # i_new: 168W/226 = 0.743 → Z2 (100s)
-        # Total : 200s en Z2
-        assert result["z2_seconds"] == 200
+        assert result["z3_seconds"] == 100  # i_old
+        assert result["z2_seconds"] == 100  # i_new
+
+    def test_athlete_ftp_not_a_hard_coded_one(self):
+        """BT-061 (beta-testeur, FTP 265 W) : 250 W = 94 % → Z4, pas Z5.
+
+        Avec l'ancienne table codée en dur (226 W, celle d'un autre
+        athlète), 250 W valait 111 % → Z5 : distribution gonflée en Z5.
+        """
+        client = self._mock_client({"i1": [{"type": "watts", "data": [250] * 600}]})
+        activities = [{"id": "i1", "start_date_local": "2026-12-10T10:00:00", "icu_ftp": 265}]
+        result = intensity_distribution_from_activities(activities, client)
+        assert result["z4_seconds"] == 600
+        assert result["z5_seconds"] == 0
+        assert result["ftp_by_activity"] == {"i1": 265}
+
+    @pytest.mark.parametrize("icu_ftp", [None, 0, -5, True, "265"])
+    def test_activity_without_usable_ftp_skipped_before_fetch(self, icu_ftp):
+        """Pas de FTP exploitable → ``no_ftp``, aucune valeur supposée, aucun fetch."""
+        client = self._mock_client({"i1": [{"type": "watts", "data": [250] * 60}]})
+        act = {"id": "i1", "start_date_local": "2026-12-10T10:00:00"}
+        if icu_ftp is not None:
+            act["icu_ftp"] = icu_ftp
+        result = intensity_distribution_from_activities([act], client)
+        assert result["total_seconds"] == 0
+        assert result["ftp_by_activity"] == {}
+        assert result["skipped_activities"] == [
+            {"id": "i1", "date": "2026-12-10", "reason": "no_ftp"}
+        ]
+        client.get_activity_streams.assert_not_called()
 
     def test_activity_without_watts_stream_skipped(self):
         """Activité sans stream watts (Zwift libre ?) → skip sans crash."""
@@ -221,8 +207,8 @@ class TestIntensityDistributionFromActivities:
             }
         )
         activities = [
-            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00"},
-            {"id": "i_no_watts", "start_date_local": "2025-11-16T10:00:00"},
+            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
+            {"id": "i_no_watts", "start_date_local": "2025-11-16T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         # Seul i_ok contribue
@@ -239,9 +225,9 @@ class TestIntensityDistributionFromActivities:
 
         client.get_activity_streams.side_effect = _fake_streams
         activities = [
-            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00"},
-            {"id": "i_flaky", "start_date_local": "2025-11-16T10:00:00"},
-            {"id": "i_ok2", "start_date_local": "2025-11-17T10:00:00"},
+            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
+            {"id": "i_flaky", "start_date_local": "2025-11-16T10:00:00", "icu_ftp": 223},
+            {"id": "i_ok2", "start_date_local": "2025-11-17T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         # 2 activités OK × 60s = 120 (flaky skippée)
@@ -251,9 +237,9 @@ class TestIntensityDistributionFromActivities:
         """Data corrompue (id ou date manquante) → skip."""
         client = self._mock_client({"i111": [{"type": "watts", "data": [130] * 60}]})
         activities = [
-            {"start_date_local": "2025-11-15T10:00:00"},  # pas d'id
+            {"start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},  # pas d'id
             {"id": "i222"},  # pas de date
-            {"id": "i111", "start_date_local": "2025-11-16T10:00:00"},  # OK
+            {"id": "i111", "start_date_local": "2025-11-16T10:00:00", "icu_ftp": 223},  # OK
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert result["total_seconds"] == 60
@@ -267,7 +253,7 @@ class TestIntensityDistributionFromActivities:
         client = self._mock_client(
             {"i111": [{"type": "watts", "data": [130] * 60}]},
         )
-        activities = [{"id": "i111", "start_date_local": "2025-11-15T10:00:00"}]
+        activities = [{"id": "i111", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223}]
         result = intensity_distribution_from_activities(activities, client)
         assert "zone_bounds" in result
         bounds = result["zone_bounds"]
@@ -279,13 +265,8 @@ class TestIntensityDistributionFromActivities:
         assert bounds["z5"][1] is None
 
     def test_exposes_ftp_by_activity_for_audit(self):
-        """BT-050 v2 : ftp_by_activity présent pour vérif FTP historique appliquée.
-
-        Coach AI 2026-08-18 : « si le calcul utilise la FTP courante, la
-        répartition historique est faussée — décalage vers le bas des zones ».
-        Le mapping ``{activity_id: ftp_utilisée}`` permet à l'opérateur de
-        vérifier que la FTP historique est bien appliquée par date.
-        """
+        """BT-050 v2 : ``ftp_by_activity`` expose la FTP appliquée à chaque
+        activité — son ``icu_ftp`` (BT-061) — pour un audit indépendant."""
         client = self._mock_client(
             {
                 "i_old": [{"type": "watts", "data": [130] * 60}],
@@ -293,15 +274,11 @@ class TestIntensityDistributionFromActivities:
             }
         )
         activities = [
-            # 2025-11-15 → palier 223W
-            {"id": "i_old", "start_date_local": "2025-11-15T10:00:00"},
-            # 2026-06-15 → palier 226W
-            {"id": "i_new", "start_date_local": "2026-06-15T10:00:00"},
+            {"id": "i_old", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
+            {"id": "i_new", "start_date_local": "2026-06-15T10:00:00", "icu_ftp": 226},
         ]
         result = intensity_distribution_from_activities(activities, client)
-        assert "ftp_by_activity" in result
-        assert result["ftp_by_activity"]["i_old"] == 223
-        assert result["ftp_by_activity"]["i_new"] == 226
+        assert result["ftp_by_activity"] == {"i_old": 223, "i_new": 226}
 
     def test_ftp_by_activity_excludes_skipped_activities(self):
         """Une activité skippée (fetch error, no watts) n'apparaît pas
@@ -316,8 +293,8 @@ class TestIntensityDistributionFromActivities:
 
         client.get_activity_streams.side_effect = _fake_streams
         activities = [
-            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00"},
-            {"id": "i_flaky", "start_date_local": "2025-11-16T10:00:00"},
+            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
+            {"id": "i_flaky", "start_date_local": "2025-11-16T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert "i_ok" in result["ftp_by_activity"]
@@ -338,8 +315,8 @@ class TestBT059DisambiguateCacheMissFromZero:
         client = MagicMock()
         client.get_activity_streams.return_value = [{"type": "watts", "data": [130] * 60}]
         activities = [
-            {"id": "i_ok1", "start_date_local": "2025-11-15T10:00:00"},
-            {"id": "i_ok2", "start_date_local": "2025-11-16T10:00:00"},
+            {"id": "i_ok1", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
+            {"id": "i_ok2", "start_date_local": "2025-11-16T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert result["activities_considered"] == 2
@@ -355,7 +332,7 @@ class TestBT059DisambiguateCacheMissFromZero:
 
         client.get_activity_streams.side_effect = _fake_streams
         activities = [
-            {"id": "i_flaky", "start_date_local": "2025-11-15T10:00:00"},
+            {"id": "i_flaky", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert result["activities_considered"] == 1
@@ -374,7 +351,7 @@ class TestBT059DisambiguateCacheMissFromZero:
             {"type": "heartrate", "data": [140] * 60},
         ]
         activities = [
-            {"id": "i_hr_only", "start_date_local": "2025-11-15T10:00:00"},
+            {"id": "i_hr_only", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert len(result["skipped_activities"]) == 1
@@ -385,7 +362,7 @@ class TestBT059DisambiguateCacheMissFromZero:
         client = MagicMock()
         client.get_activity_streams.return_value = [{"type": "watts", "data": []}]
         activities = [
-            {"id": "i_empty", "start_date_local": "2025-11-15T10:00:00"},
+            {"id": "i_empty", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert len(result["skipped_activities"]) == 1
@@ -395,7 +372,7 @@ class TestBT059DisambiguateCacheMissFromZero:
         """Activité sans id ou date → reason=invalid_metadata."""
         client = MagicMock()
         activities = [
-            {"start_date_local": "2025-11-15T10:00:00"},  # sans id
+            {"start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},  # sans id
             {"id": "i_no_date"},  # sans date
         ]
         result = intensity_distribution_from_activities(activities, client)
@@ -418,9 +395,9 @@ class TestBT059DisambiguateCacheMissFromZero:
 
         client.get_activity_streams.side_effect = _fake_streams
         activities = [
-            {"id": "i_a", "start_date_local": "2026-08-10T10:00:00"},
-            {"id": "i_b", "start_date_local": "2026-08-11T10:00:00"},
-            {"id": "i_c", "start_date_local": "2026-08-12T10:00:00"},
+            {"id": "i_a", "start_date_local": "2026-08-10T10:00:00", "icu_ftp": 223},
+            {"id": "i_b", "start_date_local": "2026-08-11T10:00:00", "icu_ftp": 223},
+            {"id": "i_c", "start_date_local": "2026-08-12T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         # Diagnostic : 3 considérées, 3 skippées avec raison fetch_failed
@@ -444,9 +421,9 @@ class TestBT059DisambiguateCacheMissFromZero:
 
         client.get_activity_streams.side_effect = _fake_streams
         activities = [
-            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00"},
-            {"id": "i_flaky", "start_date_local": "2025-11-16T10:00:00"},
-            {"id": "i_no_watts", "start_date_local": "2025-11-17T10:00:00"},
+            {"id": "i_ok", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223},
+            {"id": "i_flaky", "start_date_local": "2025-11-16T10:00:00", "icu_ftp": 223},
+            {"id": "i_no_watts", "start_date_local": "2025-11-17T10:00:00", "icu_ftp": 223},
         ]
         result = intensity_distribution_from_activities(activities, client)
         assert result["activities_considered"] == 3
@@ -464,7 +441,7 @@ class TestBT059DisambiguateCacheMissFromZero:
             raise Exception(long_error_msg)
 
         client.get_activity_streams.side_effect = _fake_streams
-        activities = [{"id": "i", "start_date_local": "2025-11-15T10:00:00"}]
+        activities = [{"id": "i", "start_date_local": "2025-11-15T10:00:00", "icu_ftp": 223}]
         result = intensity_distribution_from_activities(activities, client)
         skipped = result["skipped_activities"][0]
         # "Exception: " prefix (11 chars) + jusqu'à 200 chars du message
