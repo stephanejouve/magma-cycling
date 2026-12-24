@@ -465,3 +465,43 @@ class TestUpdateWorkoutsFile:
         assert "Block A" not in content
         assert "Block B" in content
         assert "=== WORKOUT S081-J2-Tempo-v1 ===" in content
+
+
+class TestWattsAndSeconds:
+    """#519 : blocks in absolute watts and durations in seconds are read too."""
+
+    def test_block_in_watts_keeps_its_unit(self):
+        blocks = parse_workout_text("Main set\n- 15m 80w 63rpm")
+        assert len(blocks) == 1
+        b = blocks[0]
+        assert (b.duration_seconds, b.intensity_low, b.unit, b.cadence) == (900, 80, "w", 63)
+
+    def test_ramp_in_watts_any_case(self):
+        (b,) = parse_workout_text("Warmup\n- 1m RAMP 40-80W 63rpm")
+        assert b.is_ramp and (b.intensity_low, b.intensity_high, b.unit) == (40, 80, "w")
+
+    def test_percent_blocks_unchanged(self):
+        (b,) = parse_workout_text("Warmup\n- 10m ramp 50-65% 85rpm")
+        assert (b.intensity_low, b.intensity_high, b.unit) == (50, 65, "%")
+
+    def test_seconds_blocks_are_counted(self):
+        text = (
+            "Warmup\n- 20s 40w 63rpm\n- 20s 55w 63rpm\n- 20s 70w 63rpm\n\nMain set\n- 10m 80w 63rpm"
+        )
+        blocks = parse_workout_text(text)
+        assert [b.duration_seconds for b in blocks] == [20, 20, 20, 600]
+        assert calculate_workout_duration(text) == 11
+
+    def test_mixed_units_give_the_whole_duration(self):
+        """The S125 session : a ramp in % then a block in watts (was 1 min, now 16)."""
+        text = (
+            "Warmup\n"
+            "\u2699\ufe0f Rampe continue 40 -> 80 W : un seul bloc suffit.\n"
+            "- 1m ramp 18-35% 63rpm\n\n"
+            "Main set\n- 15m 80w 63rpm"
+        )
+        assert calculate_workout_duration(text) == 16
+
+    def test_repeats_count_watt_blocks(self):
+        text = "Main set 3x\n- 30s 200w 95rpm\n- 2m 100w 85rpm"
+        assert calculate_workout_duration(text) == (3 * 150) // 60
