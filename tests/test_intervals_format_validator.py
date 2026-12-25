@@ -1,5 +1,7 @@
 """Tests for IntervalsFormatValidator duration and ramp rules."""
 
+import pytest
+
 from magma_cycling.intervals_format_validator import IntervalsFormatValidator
 
 
@@ -65,6 +67,23 @@ class TestRampValidation:
         is_valid, errors, _warnings = validator.validate_workout(workout)
         assert not is_valid
         assert any("ramp" in e.lower() for e in errors)
+
+    @pytest.mark.parametrize("line", ["- 1m ramp 40-80w 63rpm", "- 1m RAMP 40-80W 63rpm"])
+    def test_ramp_in_watts_accepted(self, line):
+        """#519 : Intervals.icu takes a ramp in absolute watts, any case."""
+        validator = IntervalsFormatValidator()
+        is_valid, errors, _warnings = validator.validate_workout(f"Warmup\n{line}")
+        assert is_valid, errors
+
+    @pytest.mark.parametrize(
+        "line", ["- 1m ramp 40w-80w 63rpm", "- 1m ramp 40 80w 63rpm", "- 1m ramp 40-80watts 63rpm"]
+    )
+    def test_ill_formed_ramp_in_watts_rejected(self, line):
+        """The unit once, after the range : the message gives both valid forms."""
+        validator = IntervalsFormatValidator()
+        is_valid, errors, _warnings = validator.validate_workout(f"Warmup\n{line}")
+        assert not is_valid
+        assert any("ramp 50-65%" in e and "ramp 40-80w" in e for e in errors)
 
 
 class TestWarmupCooldownMonoBloc:

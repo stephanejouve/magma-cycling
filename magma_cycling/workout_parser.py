@@ -27,10 +27,11 @@ class WorkoutBlock:
     Attributes:
         phase: Workout phase (WARMUP, MAIN_SET, COOLDOWN)
         duration_seconds: Block duration in seconds
-        intensity_low: Lower bound intensity as % FTP
-        intensity_high: Upper bound intensity as % FTP (None if constant)
+        intensity_low: Lower bound intensity, in ``unit``
+        intensity_high: Upper bound intensity, in ``unit`` (None if constant)
         cadence: Target cadence in rpm
         is_ramp: Whether this is a ramp (progressive) block
+        unit: ``"%"`` (of FTP) or ``"w"`` (absolute watts, #519)
     """
 
     phase: Phase
@@ -39,6 +40,7 @@ class WorkoutBlock:
     intensity_high: int | None
     cadence: int
     is_ramp: bool
+    unit: str = "%"
 
 
 @dataclass
@@ -63,7 +65,7 @@ def parse_workout_text(text: str) -> list[WorkoutBlock]:
 
     Handles the workout format used in {week_id}_workouts.txt files:
     - Phase headers: Warmup, Main set [Nx], Cooldown
-    - Blocks: - {num}m [ramp] {int}[-{int}]% {cad}rpm
+    - Blocks: - {num}m|s [ramp] {int}[-{int}]%|w {cad}rpm (watts and seconds, #519)
     - Repetition expansion (e.g. Main set 3x)
     - Multiple Main set sections (pattern S082-04)
     - REST/REPOS → empty list
@@ -94,10 +96,11 @@ def parse_workout_text(text: str) -> list[WorkoutBlock]:
     #   - 20^ First 5m 85% 90rpm              (cue with offset/duration)
     #   - First. Second. Third. 10m 65% 90rpm (multi cues)
     block_re = re.compile(
-        r"(\d+)m\s+"  # duration
+        r"(\d+)([ms])\s+"  # duration, minutes or seconds (#519)
         r"(ramp\s+)?"  # optional ramp
-        r"(\d+)(?:-(\d+))?%\s+"  # intensity (single or range)
-        r"(\d+)rpm"  # cadence
+        r"(\d+)(?:-(\d+))?(%|w)\s+"  # intensity (single or range), % FTP or watts (#519)
+        r"(\d+)rpm",  # cadence
+        re.IGNORECASE,
     )
     bullet_re = re.compile(r"^-\s+")
     # Phase header pattern
@@ -150,19 +153,21 @@ def parse_workout_text(text: str) -> list[WorkoutBlock]:
         bullet = bullet_re.match(line)
         m = block_re.search(line[bullet.end() :]) if bullet else None
         if m and current_phase is not None:
-            duration_min = int(m.group(1))
-            is_ramp = m.group(2) is not None
-            intensity_low = int(m.group(3))
-            intensity_high = int(m.group(4)) if m.group(4) else None
-            cadence = int(m.group(5))
+            amount = int(m.group(1))
+            duration_seconds = amount * 60 if m.group(2).lower() == "m" else amount
+            is_ramp = m.group(3) is not None
+            intensity_low = int(m.group(4))
+            intensity_high = int(m.group(5)) if m.group(5) else None
+            cadence = int(m.group(7))
 
             block = WorkoutBlock(
                 phase=current_phase,
-                duration_seconds=duration_min * 60,
+                duration_seconds=duration_seconds,
                 intensity_low=intensity_low,
                 intensity_high=intensity_high,
                 cadence=cadence,
                 is_ramp=is_ramp,
+                unit=m.group(6).lower(),
             )
 
             if current_phase == Phase.MAIN_SET:

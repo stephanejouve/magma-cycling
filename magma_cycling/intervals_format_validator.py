@@ -206,12 +206,14 @@ class IntervalsFormatValidator:
                     f"Utiliser s, m ou h (ex: 5m, 30s, 2h)"
                 )
 
-            # Vérifier format ramp (tiret obligatoire entre bornes)
+            # Vérifier format ramp (tiret obligatoire entre bornes) : en % de la
+            # FTP ou en watts absolus, comme Intervals.icu (#519)
             if re.search(r"\bramp\b", stripped, re.IGNORECASE):
-                if not re.search(r"\bramp\s+\d+-\d+%", stripped, re.IGNORECASE):
+                if not re.search(r"\bramp\s+\d+-\d+(%|w\b)", stripped, re.IGNORECASE):
                     self.errors.append(
                         f"Ligne {i + 1}: Format ramp invalide dans '{stripped}'. "
-                        f"Format attendu: 'ramp XX-YY%' (ex: 'ramp 50-65%')"
+                        f"Format attendu: 'ramp XX-YY%' (ex: 'ramp 50-65%') "
+                        f"ou 'ramp XX-YYw' (ex: 'ramp 40-80w')"
                     )
 
             # Vérifier présence durée
